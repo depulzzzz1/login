@@ -42,12 +42,15 @@ import {
   writeBatch,
   type Timestamp,
 } from 'firebase/firestore';
-import { apiRequest } from '../lib/api';
+import { apiRequest, extractBlockingApiError, syncOptionalApi } from '../lib/api';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   DEFAULT_AVATAR_PATH,
   deriveFallbackUsername,
+  forgotPasswordSchema,
   normalizeUsername,
+  profileUpdateSchema,
+  serverRegisterPayloadSchema,
   type ProfileUpdateInput,
   type RegisterInput,
 } from '../lib/validation';
@@ -165,11 +168,36 @@ export function mapAuthErrorMessage(error: unknown): { message: string; code?: s
       return { message: 'For security, please sign out and sign in again before changing your password.', code };
     case 'auth/network-request-failed':
       return { message: 'Network issue detected. Check your connection and try again.', code };
-    default:
-      return {
-        message: error instanceof Error ? error.message : 'Something went wrong. Please try again.',
-        code,
-      };
+    default: {
+      if (error instanceof Error) {
+        if (error.message.startsWith('{') && error.message.includes('"operationType"')) {
+          try {
+            const parsed = JSON.parse(error.message) as { error?: string; path?: string | null };
+            const detail = parsed.error || 'Permission denied while accessing Cloud Firestore.';
+            if (detail.includes('Missing or insufficient permissions')) {
+              return {
+                message: `Cloud Firestore denied access to ${parsed.path || 'your profile'}. Check your Firestore security rules or sign in again.`,
+                code: 'firestore/permission-denied',
+              };
+            }
+            if (detail.includes('Quota exceeded')) {
+              return {
+                message: 'Cloud Firestore daily quota exceeded. Quota resets at midnight Pacific time.',
+                code: 'firestore/resource-exhausted',
+              };
+            }
+            return {
+              message: `Could not save account data to Cloud Firestore: ${detail}`,
+              code: 'firestore/error',
+            };
+          } catch {
+            // Fall through to raw message below.
+          }
+        }
+        return { message: error.message, code };
+      }
+      return { message: 'Something went wrong. Please try again.', code };
+    }
   }
 }
 
@@ -476,7 +504,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await applyPersistence(remember);
         const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
         const idToken = await credential.user.getIdToken(true);
-        await apiRequest('/api/auth/login', {
+        await syncOptionalApi('/api/auth/login', {
           method: 'POST',
           body: { idToken, remember },
           idToken,
@@ -495,36 +523,55 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const registerWithEmail = useCallback(
     async (input: RegisterInput): Promise<AuthActionResult> => {
-      // Pre-validate on the backend (Zod + rate limiting) without sending raw password.
-      const precheck = await apiRequest<{ valid?: boolean }>('/api/auth/register', {
-        method: 'POST',
-        body: {
-          fullName: input.fullName,
-          username: input.username,
-          email: input.email,
-        },
+      const localCheck = serverRegisterPayloadSchema.safeParse({
+        fullName: input.fullName,
+        username: input.username,
+        email: input.email,
       });
-      if (!precheck.ok) {
+      if (!localCheck.success) {
+        const firstErr = Object.values(localCheck.error.flatten().fieldErrors).flat()[0];
         return {
           ok: false,
-          error: precheck.data.error || 'Please review your registration details.',
-          code: precheck.data.code,
+          error: firstErr || 'Please check your name, username, and email address.',
+          code: 'VALIDATION_ERROR',
         };
+      }
+
+      // Optional backend validation & rate-limiting; never blocks Firebase if /api/* is unavailable on static hosting.
+      try {
+        const precheck = await apiRequest<{ valid?: boolean }>('/api/auth/register', {
+          method: 'POST',
+          body: {
+            fullName: localCheck.data.fullName,
+            username: localCheck.data.username,
+            email: localCheck.data.email,
+          },
+        });
+        const blocking = extractBlockingApiError(precheck);
+        if (blocking) {
+          return { ok: false, error: blocking.error, code: blocking.code };
+        }
+      } catch {
+        // Proceed directly with Firebase Auth + Cloud Firestore when /api/* is unreachable.
       }
 
       authFlowInFlightRef.current = true;
       try {
         await applyPersistence(true);
-        const credential = await createUserWithEmailAndPassword(auth, input.email.trim(), input.password);
+        const credential = await createUserWithEmailAndPassword(
+          auth,
+          localCheck.data.email,
+          input.password,
+        );
         await updateAuthProfile(credential.user, {
-          displayName: input.fullName.trim(),
+          displayName: localCheck.data.fullName,
         }).catch(() => undefined);
 
         const created = await ensureProfileExists(
           credential.user,
           {
-            fullName: input.fullName.trim(),
-            username: input.username.trim(),
+            fullName: localCheck.data.fullName,
+            username: localCheck.data.username,
             provider: 'password',
           },
           true,
@@ -533,12 +580,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await sendEmailVerification(credential.user).catch(() => undefined);
 
         const idToken = await credential.user.getIdToken(true);
-        await apiRequest('/api/auth/register', {
+        await syncOptionalApi('/api/auth/register', {
           method: 'POST',
           body: {
-            fullName: input.fullName.trim(),
-            username: input.username.trim(),
-            email: input.email.trim(),
+            fullName: localCheck.data.fullName,
+            username: localCheck.data.username,
+            email: localCheck.data.email,
             idToken,
             remember: true,
           },
@@ -569,7 +616,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         await applyPersistence(remember);
         const credential = await signInWithPopup(auth, googleProvider);
         const idToken = await credential.user.getIdToken(true);
-        await apiRequest('/api/auth/login', {
+        await syncOptionalApi('/api/auth/login', {
           method: 'POST',
           body: { idToken, remember },
           idToken,
@@ -605,20 +652,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const requestPasswordReset = useCallback(async (email: string): Promise<AuthActionResult> => {
-    const serverCheck = await apiRequest<{ sent?: boolean }>('/api/auth/forgot-password', {
-      method: 'POST',
-      body: { email: email.trim() },
-    });
-    if (!serverCheck.ok) {
+    const localCheck = forgotPasswordSchema.safeParse({ email });
+    if (!localCheck.success) {
       return {
         ok: false,
-        error: serverCheck.data.error || 'Please enter a valid email address.',
-        code: serverCheck.data.code,
+        error: 'Please enter a valid email address.',
+        code: 'VALIDATION_ERROR',
       };
     }
 
     try {
-      await sendPasswordResetEmail(auth, email.trim());
+      const serverCheck = await apiRequest<{ sent?: boolean }>('/api/auth/forgot-password', {
+        method: 'POST',
+        body: { email: localCheck.data.email },
+      });
+      const blocking = extractBlockingApiError(serverCheck);
+      if (blocking) {
+        return { ok: false, error: blocking.error, code: blocking.code };
+      }
+    } catch {
+      // Proceed directly with Firebase Auth password reset when /api/* is unavailable.
+    }
+
+    try {
+      await sendPasswordResetEmail(auth, localCheck.data.email);
       return { ok: true };
     } catch (error) {
       const mapped = mapAuthErrorMessage(error);
@@ -701,16 +758,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return { ok: false, error: 'Please sign in to update your profile.' };
       }
 
-      const validation = await apiRequest<{ valid?: boolean }>('/api/user/profile', {
-        method: 'PATCH',
-        body: input,
-      });
-      if (!validation.ok) {
+      const localCheck = profileUpdateSchema.safeParse(input);
+      if (!localCheck.success) {
+        const firstErr = Object.values(localCheck.error.flatten().fieldErrors).flat()[0];
         return {
           ok: false,
-          error: validation.data.error || 'Please review your profile details.',
-          code: validation.data.code,
+          error: firstErr || 'Please review your profile details.',
+          code: 'VALIDATION_ERROR',
         };
+      }
+
+      try {
+        const validation = await apiRequest<{ valid?: boolean }>('/api/user/profile', {
+          method: 'PATCH',
+          body: localCheck.data,
+        });
+        const blocking = extractBlockingApiError(validation);
+        if (blocking) {
+          return { ok: false, error: blocking.error, code: blocking.code };
+        }
+      } catch {
+        // Proceed directly with atomic Firestore commit when /api/* is unavailable.
       }
 
       const newLower = normalizeUsername(input.username);
