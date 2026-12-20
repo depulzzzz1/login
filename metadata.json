@@ -1,0 +1,6 @@
+{
+  "name": "Kiriya Auth",
+  "description": "Lavender glassmorphism anime authentication web application with GSAP chibi mascot interactions, real backend API, Firebase Auth, and Firestore profile management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

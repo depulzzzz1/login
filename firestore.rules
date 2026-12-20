@@ -1,0 +1,252 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny all access by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Global Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidAvatarUrl(url) {
+      return url is string && url.size() <= 300 && (
+        url == '' ||
+        url.matches('^https://.*') ||
+        url.matches('^http://.*') ||
+        url.matches('^/assets/[a-zA-Z0-9_\\-/\\.]+$')
+      );
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.size() >= 3 && email.size() <= 120 && email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserDoc(data) {
+      return data.uid is string
+        && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uid == request.auth.uid
+        && data.username is string
+        && data.username.size() >= 3 && data.username.size() <= 24
+        && data.username.matches('^[a-zA-Z0-9_]+$')
+        && data.displayName is string
+        && data.displayName.size() >= 2 && data.displayName.size() <= 64
+        && isValidEmail(data.email)
+        && isValidAvatarUrl(data.photoURL)
+        && data.role is string
+        && data.role in ['user', 'admin']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.uid is string
+        && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uid == request.auth.uid
+        && data.username is string
+        && data.username.size() >= 3 && data.username.size() <= 24
+        && data.username.matches('^[a-zA-Z0-9_]+$')
+        && data.usernameLower is string
+        && data.usernameLower.size() >= 3 && data.usernameLower.size() <= 24
+        && data.usernameLower.matches('^[a-z0-9_]+$')
+        && data.usernameLower == data.username.lower()
+        && data.fullName is string
+        && data.fullName.size() >= 2 && data.fullName.size() <= 64
+        && isValidEmail(data.email)
+        && isValidAvatarUrl(data.avatarUrl)
+        && data.bio is string && data.bio.size() <= 240
+        && data.provider is string && data.provider in ['password', 'google.com']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUsernameClaim(data) {
+      return data.uid is string
+        && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uid == request.auth.uid
+        && data.username is string
+        && data.username.size() >= 3 && data.username.size() <= 24
+        && data.username.matches('^[a-zA-Z0-9_]+$')
+        && data.createdAt is timestamp;
+    }
+
+    function isValidActivityEvent(data, parentUid) {
+      return data.uid is string
+        && data.uid.size() >= 1 && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.uid == request.auth.uid
+        && data.uid == parentUid
+        && data.action is string
+        && data.action in [
+          'account_created',
+          'signed_in',
+          'profile_updated',
+          'username_changed',
+          'password_changed',
+          'verification_sent'
+        ]
+        && data.summary is string
+        && data.summary.size() >= 3 && data.summary.size() <= 140
+        && data.createdAt is timestamp;
+    }
+
+    // --- /users/{uid} (Private user account record: Owner-only, role locked) ---
+    match /users/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && isOwner(uid);
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && isOwner(uid)
+        && incoming().keys().hasAll([
+          'uid', 'username', 'displayName', 'email',
+          'photoURL', 'role', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'uid', 'username', 'displayName', 'email',
+          'photoURL', 'role', 'createdAt', 'updatedAt'
+        ])
+        && isValidUserDoc(incoming())
+        && incoming().role == 'user'
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidUserDoc(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'username', 'displayName', 'photoURL', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // --- /profiles/{uid} (Private PII: Owner-only) ---
+    match /profiles/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && isOwner(uid);
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(uid)
+        && isOwner(uid)
+        && incoming().keys().hasAll([
+          'uid', 'username', 'usernameLower', 'fullName',
+          'email', 'avatarUrl', 'bio', 'provider',
+          'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'uid', 'username', 'usernameLower', 'fullName',
+          'email', 'avatarUrl', 'bio', 'provider',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidUserProfile(incoming())
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && getAfter(/databases/$(database)/documents/usernames/$(incoming().usernameLower)).data.uid == request.auth.uid;
+
+      allow update: if isSignedIn()
+        && isValidId(uid)
+        && isOwner(uid)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().provider == existing().provider
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Update profile details (fullName, bio, avatarUrl)
+          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'bio', 'avatarUrl', 'updatedAt'])
+          // Action 2: Change username atomically with usernames collection reservation
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['username', 'usernameLower', 'fullName', 'bio', 'avatarUrl', 'updatedAt'])
+            && getAfter(/databases/$(database)/documents/usernames/$(incoming().usernameLower)).data.uid == request.auth.uid
+          )
+        );
+
+      allow delete: if false;
+
+      // --- /profiles/{uid}/activity/{eventId} (Append-only owner log) ---
+      match /activity/{eventId} {
+        allow get: if isSignedIn()
+          && isValidId(uid)
+          && isValidId(eventId)
+          && isOwner(uid)
+          && exists(/databases/$(database)/documents/profiles/$(uid));
+
+        allow list: if isSignedIn()
+          && isOwner(uid)
+          && resource.data.uid == request.auth.uid
+          && exists(/databases/$(database)/documents/profiles/$(uid));
+
+        allow create: if isSignedIn()
+          && isValidId(uid)
+          && isValidId(eventId)
+          && isOwner(uid)
+          && incoming().keys().hasAll(['uid', 'action', 'summary', 'createdAt'])
+          && incoming().keys().hasOnly(['uid', 'action', 'summary', 'createdAt'])
+          && isValidActivityEvent(incoming(), uid)
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/profiles/$(uid));
+
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    // --- /usernames/{usernameLower} (Zero-PII uniqueness claim) ---
+    match /usernames/{usernameLower} {
+      allow get: if isSignedIn() && isValidId(usernameLower) && usernameLower.size() >= 3 && usernameLower.size() <= 24;
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(usernameLower)
+        && usernameLower.size() >= 3 && usernameLower.size() <= 24
+        && usernameLower.matches('^[a-z0-9_]+$')
+        && incoming().keys().hasAll(['uid', 'username', 'createdAt'])
+        && incoming().keys().hasOnly(['uid', 'username', 'createdAt'])
+        && isValidUsernameClaim(incoming())
+        && incoming().username.lower() == usernameLower
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/profiles/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.usernameLower == usernameLower;
+
+      allow update: if false;
+
+      allow delete: if isSignedIn()
+        && isValidId(usernameLower)
+        && existing().uid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.usernameLower != usernameLower;
+    }
+  }
+}

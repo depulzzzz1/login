@@ -1,0 +1,49 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-display: var(--font-outfit), system-ui, sans-serif;
+  --font-sans: var(--font-plus-jakarta-sans), system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, monospace;
+
+  --color-lavender-canvas: #f6f4fb;
+  --color-lavender-mist: #eee9fa;
+  --color-lavender-line: #dfd7f3;
+  --color-iris: #6b52cc;
+  --color-iris-hover: #5840b5;
+  --color-plum-ink: #231f36;
+  --color-plum-muted: #665f80;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: #f6f4fb;
+    color: #231f36;
+    min-height: 100%;
+    overflow-x: hidden;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+}
+
+.lavender-backdrop {
+  background-color: #f6f4fb;
+  background-image:
+    radial-gradient(ellipse 65% 55% at 15% 15%, rgba(214, 200, 250, 0.55), transparent 60%),
+    radial-gradient(ellipse 55% 50% at 88% 12%, rgba(232, 224, 255, 0.7), transparent 58%),
+    radial-gradient(ellipse 60% 50% at 50% 95%, rgba(203, 188, 245, 0.38), transparent 62%);
+}
+
+.glass-surface {
+  background: rgba(255, 255, 255, 0.82);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border: 1px solid rgba(212, 201, 242, 0.82);
+  box-shadow: 0 24px 60px -24px rgba(74, 53, 130, 0.16);
+}

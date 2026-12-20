@@ -1,0 +1,200 @@
+{
+  "entities": {
+    "UserRecord": {
+      "title": "User Record",
+      "description": "Private user account document keyed by Firebase Auth UID with immutable role.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication user UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "description": "Display handle chosen by the user.",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9_]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name shown across the app.",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Account email address (PII, owner-only).",
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Safe avatar image URL or local asset path.",
+          "maxLength": 300
+        },
+        "role": {
+          "type": "string",
+          "description": "Account role. Defaults to user on creation and cannot be escalated by clients.",
+          "enum": ["user", "admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user record was created (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last user record update."
+        }
+      },
+      "required": ["uid", "username", "displayName", "email", "photoURL", "role", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private user account profile linked to Firebase Authentication UID. Never stores passwords.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication user UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "description": "Display handle chosen by the user.",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9_]+$"
+        },
+        "usernameLower": {
+          "type": "string",
+          "description": "Lowercase normalized username used for uniqueness enforcement.",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "User full name.",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified account email address (PII, owner-only).",
+          "maxLength": 120
+        },
+        "avatarUrl": {
+          "type": "string",
+          "description": "Safe avatar image URL or local asset path.",
+          "maxLength": 300
+        },
+        "bio": {
+          "type": "string",
+          "description": "Short personal bio shown on the user profile.",
+          "maxLength": 240
+        },
+        "provider": {
+          "type": "string",
+          "description": "Primary authentication provider ID.",
+          "enum": ["password", "google.com"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last profile update."
+        }
+      },
+      "required": ["uid", "username", "usernameLower", "fullName", "email", "avatarUrl", "bio", "provider", "createdAt", "updatedAt"]
+    },
+    "UsernameClaim": {
+      "title": "Username Claim",
+      "description": "Unique lowercase username reservation linking a handle to its owner UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "description": "Original cased username handle.",
+          "minLength": 3,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9_]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the username was claimed (immutable)."
+        }
+      },
+      "required": ["uid", "username", "createdAt"]
+    },
+    "ActivityEvent": {
+      "title": "Activity Event",
+      "description": "Append-only security and account activity log owned by a user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching parent path.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "action": {
+          "type": "string",
+          "description": "Account event type.",
+          "enum": ["account_created", "signed_in", "profile_updated", "username_changed", "password_changed", "verification_sent"]
+        },
+        "summary": {
+          "type": "string",
+          "description": "Plain-language summary of the event.",
+          "minLength": 3,
+          "maxLength": 140
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the event occurred (immutable)."
+        }
+      },
+      "required": ["uid", "action", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserRecord" },
+      "description": "Owner-only user account document keyed by Firebase Auth UID with immutable role."
+    },
+    "/profiles/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile document keyed by Firebase Auth UID."
+    },
+    "/usernames/{usernameLower}": {
+      "schema": { "$ref": "#/entities/UsernameClaim" },
+      "description": "Unique lowercase username reservation records without PII."
+    },
+    "/profiles/{uid}/activity/{eventId}": {
+      "schema": { "$ref": "#/entities/ActivityEvent" },
+      "description": "Owner-only append-only account activity log."
+    }
+  }
+}
